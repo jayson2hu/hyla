@@ -260,25 +260,32 @@ func TestWindowRecordShowsPressedKeys(t *testing.T) {
 	}
 
 	tt := newUITester(t, a.testView, 1000, 680)
-	combo := "Ctrl+Shift+P"
+	// Control, Alt and K: no action binds it on any platform (palette.open,
+	// the sidebar's hint for "Go to Session…", is Ctrl+Shift+P elsewhere),
+	// so the overlay is the only thing in the window spelling it.
+	combo := "Ctrl+Alt+K"
 	if runtime.GOOS == "darwin" {
-		combo = "⇧⌘P"
+		combo = "⌃⌥K"
 	}
+	// The overlay draws the combination as its own text, where a menu tip is
+	// a title with it in brackets ("Go to Session… (Ctrl+Shift+P)"): only an
+	// exact match is the overlay.
+	shown := func() bool { _, ok := tt.Find(combo); return ok }
 	hold := func() {
 		t.Helper()
-		tt.KeyDown(ui.KeyP)
-		tt.HoldModifiers(ui.Cmd | ui.Shift)
+		tt.KeyDown(ui.KeyK)
+		tt.HoldModifiers(ui.Ctrl | ui.Alt)
 	}
 	release := func() {
 		t.Helper()
-		tt.KeyUp(ui.KeyP)
+		tt.KeyUp(ui.KeyK)
 		tt.Frame()
 	}
 
 	// Nothing shows while nothing records.
 	hold()
 	tt.Frame()
-	if tt.HasText(combo) {
+	if shown() {
 		t.Fatalf("expected no shortcut overlay without a recording, texts=%v", tt.Texts())
 	}
 	release()
@@ -292,7 +299,7 @@ func TestWindowRecordShowsPressedKeys(t *testing.T) {
 	// The combination pressed shows in the window's centre.
 	hold()
 	tt.Frame()
-	if !tt.HasText(combo) {
+	if !shown() {
 		t.Fatalf("expected %q in the window, texts=%v", combo, tt.Texts())
 	}
 	r, ok := tt.Find(combo)
@@ -308,17 +315,17 @@ func TestWindowRecordShowsPressedKeys(t *testing.T) {
 	release()
 	tt.Advance(500 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText(combo) {
+	if !shown() {
 		t.Fatalf("expected %q to stay for about a second, texts=%v", combo, tt.Texts())
 	}
 	tt.Advance(600 * time.Millisecond)
 	tt.Frame()
-	if tt.HasText(combo) {
+	if shown() {
 		t.Fatalf("expected %q to go after a second, texts=%v", combo, tt.Texts())
 	}
 	hold()
 	tt.Frame()
-	if !tt.HasText(combo) {
+	if !shown() {
 		t.Fatalf("expected %q again on a second press, texts=%v", combo, tt.Texts())
 	}
 
@@ -328,7 +335,7 @@ func TestWindowRecordShowsPressedKeys(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyA)
 	tt.Frame()
-	if tt.HasText(combo) {
+	if shown() {
 		t.Fatalf("expected no overlay for a key typed alone, texts=%v", tt.Texts())
 	}
 }
