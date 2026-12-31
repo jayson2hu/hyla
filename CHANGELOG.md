@@ -4,7 +4,7 @@ This is smallnest's fork of Kero, which Hyla was called. A fork release
 takes a number above upstream's, so it never takes an upstream tag's
 number; the notes of the upstream releases it includes follow its own.
 
-## Unreleased
+## 3.55.0
 
 - **hylad keeps taking its socket's connections, and a stop ends every hylad that runs.** One that could not take a connection as it came (a queue with no room, a wait interrupted) stopped taking every one after it, and ran with its clients waiting out i/o timeouts that never ended, with nothing in `hylad.log` (issue #30). The error is logged and waited out now. `hyla daemon stop`, `restart` and the app's own asking again also end a hylad that does not answer on Windows, where `ps` is no process lister and its lock is what names it, and a service's restart kills one its manager's signal did not end.
 - **A window recording keeps the machine's audio.** The MP4 gets the sound the Mac plays, web views and other apps included, as its first audio track, and the microphone, where macOS 15 and the user's permission allow it, as a second one. The screen recording permission the recording already asks for covers the system audio; a stream for it runs beside the window's own, so audio keeps being captured when a web view or another helper process plays it.
