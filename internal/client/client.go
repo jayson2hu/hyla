@@ -229,19 +229,6 @@ func pid(lock []byte) int {
 	return pid
 }
 
-// namedByHylad tells whether the process of pid is hylad, by what ps
-// says of it, as Linux and macOS both answer: one that runs, rather than
-// a zombie whose killer left it, and one hylad's command line runs
-// (hyladCmd).
-func namedByHylad(pid int) bool {
-	b, err := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return false
-	}
-	args := string(b)
-	return strings.Contains(args, hyladCmd) || strings.Contains(args, "daemon serve")
-}
-
 // Stop stops this machine's daemon, which saves its sessions to start
 // them again. One that does not answer in stopTimeout is killed, losing
 // what it did not save: force kills it at once, without asking.

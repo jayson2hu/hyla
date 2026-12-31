@@ -42,3 +42,15 @@ func Running(pid int) bool {
 	stat := strings.TrimSpace(string(b)) // "" of a zombie
 	return stat != "" && !strings.HasPrefix(stat, "Z")
 }
+
+// namedByHylad tells whether the process of pid is hylad, by what ps
+// says of it: one hylad's command line runs, rather than a pid a lock
+// kept of a process that died (hyladCmd).
+func namedByHylad(pid int) bool {
+	b, err := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return false
+	}
+	args := string(b)
+	return strings.Contains(args, hyladCmd) || strings.Contains(args, "daemon serve")
+}

@@ -45,3 +45,17 @@ func Running(pid int) bool {
 	ev, err := windows.WaitForSingleObject(h, 0)
 	return err != nil || ev == uint32(windows.WAIT_TIMEOUT)
 }
+
+// namedByHylad tells whether the process of pid is hylad. ps is Unix's,
+// which Windows has none of: here the lock names it, for the lock is
+// Hyla's own file in its own directory, and only hylad writes its pid
+// into it, as it takes it. A lock that still names a pid that runs is
+// that hylad's, which a stop that gets no answer has to know before it
+// kills it.
+func namedByHylad(pid int) bool {
+	if pid <= 0 || !Running(pid) {
+		return false
+	}
+	held, err := LockedPID()
+	return err == nil && held == pid
+}

@@ -997,6 +997,9 @@ func daemonCmd(args []string) error {
 		if err != nil {
 			return err
 		}
+		// The hylad that is there now: the manager's stop or restart must
+		// leave none of it behind, and this is what says whether it did.
+		before, _ := client.LockedPID()
 		// A hylad settles before the next starts: the two stop each other,
 		// and an older Hyla too would start the next.
 		settle := func() {
@@ -1025,10 +1028,20 @@ func daemonCmd(args []string) error {
 				err = service.Restart()
 			}
 			if !errors.Is(err, service.ErrUnsupported) {
-				if err == nil && sub == "restart" {
+				if err != nil {
+					return err
+				}
+				// The manager asked the hylad to end; one that does not
+				// answer ends on none of its own signals, and is killed,
+				// or it keeps the socket and the lock of a hylad that
+				// never comes back.
+				if err := endLeftoverHylad(before); err != nil {
+					return err
+				}
+				if sub == "restart" {
 					fmt.Println("hylad restarted")
 				}
-				return err
+				return nil
 			}
 		}
 		if err := client.Stop(f.set["force"]); err != nil {
@@ -1088,6 +1101,32 @@ func daemonCmd(args []string) error {
 // StopDaemon stops the running daemon, which saves its sessions to start
 // them again, whatever its version: one that does not answer is killed.
 func StopDaemon() error { return client.Stop(false) }
+
+// endLeftoverHylad ends the hylad was that a service's stop or restart
+// asked to go and left behind, as one that does not answer takes none of
+// the signals its manager sends: it is killed, since it would keep the
+// socket and the lock, and no second hylad starts over one that runs.
+// One that answers is on its way out and is left alone, and one whose
+// lock another hylad took is no longer this was.
+func endLeftoverHylad(was int) error {
+	if was == 0 || !client.Running(was) {
+		return nil
+	}
+	for end := time.Now().Add(client.StopTimeout()); client.Running(was) && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !client.Running(was) {
+		return nil
+	}
+	if c, err := client.Connect(true); err == nil {
+		c.Close()
+		return nil
+	}
+	if now, err := client.LockedPID(); err != nil || now != was {
+		return nil
+	}
+	return client.Stop(true)
+}
 
 // conversations lists the conversations hylad remembers, of a project
 // (by id or name) when one is named, matching query when there is one.
