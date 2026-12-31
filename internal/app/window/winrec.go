@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	uisettings "hyla/internal/ui/settings"
 	"hyla/internal/ui/style"
 	"hyla/internal/ui/theme"
 	"hyla/internal/winrec"
@@ -28,6 +29,11 @@ type winRecState struct {
 	hud      *mygo.Window
 	hudOff   []func()
 	startFn  func(winrec.Options) (windowRecorder, error)
+	// The shortcut a user pressed, drawn in the window's centre for a moment,
+	// and the combination the last frame found held, which starts the show.
+	keys      string
+	keysSeen  string
+	keysUntil time.Time
 }
 
 // WindowRecording reports whether window recording is active or starting.
@@ -253,6 +259,8 @@ const (
 	winRecHUDWidth  = 176
 	winRecHUDHeight = 36
 	winRecHUDMargin = 16
+	// winRecKeyShow is how long a shortcut a user pressed stays in the window.
+	winRecKeyShow = time.Second
 )
 
 func winRecHUDPosition(b mygo.Rectangle) (int, int) {
@@ -388,5 +396,48 @@ func (a *App) winRecHUDView(c *ui.Context) {
 		if !a.rec.stopping && stopBtn.Clicked() {
 			a.main(a.stopWindowRecord)
 		}
+	})
+}
+
+// RecordKeys draws the shortcut a user pressed, in the window's centre, for a
+// moment: what a viewer of the video needs to see of a combination, which the
+// frames of the recording would otherwise not show. It reads the keys held
+// each frame, as a shortcut sheet does, and a combination that appears where
+// none was starts the show. Recording alone reads them, so the rest of the
+// time a key press asks no frame of its own.
+func (a *App) RecordKeys(c *ui.Context) {
+	if !a.WindowRecording() {
+		a.rec.keys, a.rec.keysSeen, a.rec.keysUntil = "", "", time.Time{}
+		return
+	}
+	held, mods := c.KeysDown(), c.Modifiers()
+	combo := ""
+	if len(held) > 0 {
+		// The last key pressed is the one the combination is about.
+		combo = uisettings.KeyCombo(mods, held[len(held)-1])
+	}
+	now := c.Now()
+	if combo != a.rec.keysSeen {
+		a.rec.keysSeen = combo
+		if combo != "" {
+			// Letting go keeps the combination up for its moment.
+			a.rec.keys, a.rec.keysUntil = combo, now.Add(winRecKeyShow)
+		}
+	}
+	if a.rec.keys == "" {
+		return
+	}
+	if !now.Before(a.rec.keysUntil) {
+		a.rec.keys = ""
+		return
+	}
+	c.After(a.rec.keysUntil.Sub(now))
+	ui.Row(c.Key("winrec-keys")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+		AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+		ui.Row(c).Radius(12).Padding(9, 18).PassThrough().
+			Background(ui.RGBA(61, 61, 66, 0.66)).Children(func() {
+			ui.Text(c, a.rec.keys).Font("monospace").FontSize(style.T(24)).FontWeight(600).
+				TextColor(ui.RGBA(255, 255, 255, 0.92))
+		})
 	})
 }

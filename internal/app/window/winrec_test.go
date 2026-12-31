@@ -1,12 +1,15 @@
 package window
 
 import (
+	"math"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"hyla/internal/ui/menus"
 	"hyla/internal/winrec"
@@ -230,5 +233,102 @@ func TestWinRecHUDPosition(t *testing.T) {
 	wantY := b.Y + b.Height - winRecHUDHeight - winRecHUDMargin
 	if x != wantX || y != wantY {
 		t.Fatalf("winRecHUDPosition(%+v) = (%d, %d), want (%d, %d)", b, x, y, wantX, wantY)
+	}
+}
+
+// TestWindowRecordShowsPressedKeys checks the shortcut a user presses while a
+// recording runs: it appears in the middle of the window, stays about a
+// second, and follows the keys held rather than any shortcut the app binds.
+func TestWindowRecordShowsPressedKeys(t *testing.T) {
+	a := testApp(t)
+	mainCh := make(chan func(), 16)
+	a.loop = newChannelLoop(mainCh)
+	pumpMain := func() {
+		t.Helper()
+		select {
+		case fn := <-mainCh:
+			fn()
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for main callback")
+		}
+	}
+	a.rec.startFn = func(winrec.Options) (windowRecorder, error) {
+		return &fakeWindowRecorder{
+			outPath: filepath.Join(t.TempDir(), "hyla-window-keys.mp4"),
+			stopCh:  make(chan struct{}),
+		}, nil
+	}
+
+	tt := newUITester(t, a.testView, 1000, 680)
+	combo := "Ctrl+Shift+P"
+	if runtime.GOOS == "darwin" {
+		combo = "⇧⌘P"
+	}
+	hold := func() {
+		t.Helper()
+		tt.KeyDown(ui.KeyP)
+		tt.HoldModifiers(ui.Cmd | ui.Shift)
+	}
+	release := func() {
+		t.Helper()
+		tt.KeyUp(ui.KeyP)
+		tt.Frame()
+	}
+
+	// Nothing shows while nothing records.
+	hold()
+	tt.Frame()
+	if tt.HasText(combo) {
+		t.Fatalf("expected no shortcut overlay without a recording, texts=%v", tt.Texts())
+	}
+	release()
+
+	a.startWindowRecord()
+	pumpMain()
+	if !a.WindowRecording() {
+		t.Fatal("expected the recording to have started")
+	}
+
+	// The combination pressed shows in the window's centre.
+	hold()
+	tt.Frame()
+	if !tt.HasText(combo) {
+		t.Fatalf("expected %q in the window, texts=%v", combo, tt.Texts())
+	}
+	r, ok := tt.Find(combo)
+	if !ok {
+		t.Fatalf("expected to find %q, texts=%v", combo, tt.Texts())
+	}
+	if cx, cy := r.X+r.W/2, r.Y+r.H/2; math.Abs(float64(cx-500)) > 2 || math.Abs(float64(cy-340)) > 2 {
+		t.Errorf("the shortcut draws at (%v, %v), want the window's centre (500, 340)", cx, cy)
+	}
+	shot(t, tt, "winrec-keys")
+
+	// Letting go keeps it for its moment, and a second press shows it again.
+	release()
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(combo) {
+		t.Fatalf("expected %q to stay for about a second, texts=%v", combo, tt.Texts())
+	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText(combo) {
+		t.Fatalf("expected %q to go after a second, texts=%v", combo, tt.Texts())
+	}
+	hold()
+	tt.Frame()
+	if !tt.HasText(combo) {
+		t.Fatalf("expected %q again on a second press, texts=%v", combo, tt.Texts())
+	}
+
+	// A key that types alone is no combination: the overlay stays away.
+	release()
+	tt.Advance(time.Second)
+	tt.Frame()
+	tt.Key(0, ui.KeyA)
+	tt.Frame()
+	if tt.HasText(combo) {
+		t.Fatalf("expected no overlay for a key typed alone, texts=%v", tt.Texts())
 	}
 }

@@ -452,6 +452,15 @@ func recordKey(x App, act actions.Action, mods ui.Modifiers, key ui.Key) bool {
 		ss.Notice = shortcutNeeds()
 		return true
 	}
+	accel := strings.Join(append(modAccel(mods), name), "+")
+	setShortcut(x, act.ID, accel)
+	x.StartRecording("")
+	return true
+}
+
+// modAccel writes the modifiers of an accelerator, as the system's menus
+// spell them: CmdOrCtrl is macOS' Command, Super the Windows key.
+func modAccel(mods ui.Modifiers) []string {
 	var parts []string
 	if mods&ui.Super != 0 && runtime.GOOS == "darwin" {
 		parts = append(parts, "CmdOrCtrl")
@@ -467,10 +476,19 @@ func recordKey(x App, act actions.Action, mods ui.Modifiers, key ui.Key) bool {
 	if mods&ui.Shift != 0 {
 		parts = append(parts, "Shift")
 	}
-	accel := strings.Join(append(parts, name), "+")
-	setShortcut(x, act.ID, accel)
-	x.StartRecording("")
-	return true
+	return parts
+}
+
+// KeyCombo writes the combination of mods and key as the system's menus show
+// it, "⇧⌘P" on macOS and "Ctrl+Shift+P" elsewhere, for a view showing the keys
+// a user pressed. It is empty for a key no shortcut names, and for one whose
+// mods hold none of Cmd, Ctrl or Alt, whose key types alone instead.
+func KeyCombo(mods ui.Modifiers, key ui.Key) string {
+	name, ok := keyNames[key]
+	if !ok || mods&(ui.Super|ui.Ctrl|ui.Alt) == 0 {
+		return ""
+	}
+	return actions.Glyphs(strings.Join(append(modAccel(mods), name), "+"))
 }
 
 // setShortcut binds an action, taking the keys from any other that had

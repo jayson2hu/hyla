@@ -71,6 +71,9 @@ type App interface {
 	DenyTeach(c *ui.Context, pal *theme.Palette)
 	BrowserReplay(c *ui.Context, pal *theme.Palette)
 	PluginFloatingFooter(c *ui.Context, pal *theme.Palette, shown float32)
+	// RecordKeys draws the shortcut a user pressed, in the window's centre,
+	// while a recording shows it.
+	RecordKeys(c *ui.Context)
 	// Undo is a removal's words and what puts back what it took away, and
 	// TakeToast a line to show: each clears what it returns.
 	Undo() (msg, undo string, act func(), ok bool)
@@ -161,5 +164,6 @@ func View(x App, c *ui.Context) {
 	x.DenyTeach(c, pal)
 	x.BrowserReplay(c, pal)
 	x.PluginFloatingFooter(c, pal, shown)
+	x.RecordKeys(c)
 	x.EndFrame(c)
 }
