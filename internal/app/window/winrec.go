@@ -122,6 +122,7 @@ func (a *App) startWindowRecord() {
 		OutputPath: winrec.DefaultOutputPath(time.Now()),
 		FPS:        30,
 		WithMic:    true,
+		WithAudio:  true,
 		ShowCursor: true,
 		OnStop: func(err error) {
 			a.main(func() {

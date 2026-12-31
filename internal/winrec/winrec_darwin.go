@@ -153,10 +153,12 @@ type Recorder struct {
 	startedAt time.Time
 	onStop    func(error)
 
-	stream     *sck.Stream
-	writer     objc.ID
-	videoInput objc.ID
-	audioInput objc.ID
+	stream      *sck.Stream
+	audioStream *sck.Stream
+	writer      objc.ID
+	videoInput  objc.ID
+	audioInput  objc.ID
+	micInput    objc.ID
 
 	hasMicActive bool
 
@@ -212,7 +214,15 @@ func start(opts Options) (*Recorder, error) {
 
 	defer sck.EnterAutoreleasePool()()
 
-	scWin, frame, err := findSCWindow(windowID)
+	// One shareable-content query gives both the window to record and, when
+	// system audio is on, the display its audio stream filters on.
+	content, err := sck.FetchShareableContent(true, false, 10*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("winrec: %w", err)
+	}
+	defer sck.Send(content, "release")
+
+	scWin, frame, err := findSCWindow(content, windowID)
 	if err != nil {
 		return nil, err
 	}
@@ -235,20 +245,30 @@ func start(opts Options) (*Recorder, error) {
 	}
 	defer sck.Send(cfg, "release")
 
-	useMic := false
-	useAppAudio := false
-	if opts.WithMic && sck.MsgResponds(cfg, sck.Sel("respondsToSelector:"), sck.Sel("setCaptureMicrophone:")) {
-		if ensureMicAuthorized() {
-			sck.MsgSetBool(cfg, sck.Sel("setCaptureMicrophone:"), true)
-			useMic = true
-		}
+	micAvailable := sck.MsgResponds(cfg, sck.Sel("respondsToSelector:"), sck.Sel("setCaptureMicrophone:"))
+	micAuthorized := micAvailable && opts.WithMic && ensureMicAuthorized()
+	systemAudio, microphone := audioTrackPlan(opts, micAvailable, micAuthorized)
+	if microphone {
+		sck.MsgSetBool(cfg, sck.Sel("setCaptureMicrophone:"), true)
 	}
-	if !useMic && opts.WithAudio && sck.MsgResponds(cfg, sck.Sel("respondsToSelector:"), sck.Sel("setCapturesAudio:")) {
-		sck.MsgSetBool(cfg, sck.Sel("setCapturesAudio:"), true)
-		sck.MsgSetInt(cfg, sck.Sel("setSampleRate:"), 48000)
-		sck.MsgSetInt(cfg, sck.Sel("setChannelCount:"), 2)
-		sck.MsgSetBool(cfg, sck.Sel("setExcludesCurrentProcessAudio:"), false)
-		useAppAudio = true
+
+	r := &Recorder{outPath: outPath, startedAt: time.Now(), onStop: opts.OnStop}
+
+	// System audio runs on its own stream, so start it before the writer: its
+	// samples are dropped until the first video frame opens the writer session,
+	// and a stream that cannot start leaves the recording without that track.
+	if systemAudio {
+		audioStream, err := newSystemAudioStream(content, r)
+		if err != nil {
+			systemAudio = false
+		} else {
+			r.audioStream = audioStream
+			if err := audioStream.Start(10 * time.Second); err != nil {
+				audioStream.Close()
+				r.audioStream = nil
+				systemAudio = false
+			}
+		}
 	}
 
 	url := sck.Send(sck.Class("NSURL"), "fileURLWithPath:", sck.NSString(outPath))
@@ -256,8 +276,10 @@ func start(opts Options) (*Recorder, error) {
 	writer := sck.Send(sck.Send(sck.Class("AVAssetWriter"), "alloc"), "initWithURL:fileType:error:",
 		url, key("AVFileTypeMPEG4"), unsafe.Pointer(&nserr))
 	if writer == 0 {
+		r.cleanupUnlocked()
 		return nil, fmt.Errorf("winrec: AVAssetWriter init: %s", sck.DescribeNSError(nserr))
 	}
+	r.writer = writer
 	sck.MsgSetBool(writer, sck.Sel("setShouldOptimizeForNetworkUse:"), true)
 
 	videoSettings := sck.NSDict(
@@ -279,63 +301,39 @@ func start(opts Options) (*Recorder, error) {
 	videoInput := sck.Send(sck.Class("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
 		key("AVMediaTypeVideo"), videoSettings)
 	if videoInput == 0 {
-		sck.Send(writer, "release")
+		r.cleanupUnlocked()
 		return nil, errors.New("winrec: failed to create video AVAssetWriterInput")
 	}
 	sck.Send(videoInput, "retain")
 	sck.MsgSetBool(videoInput, sck.Sel("setExpectsMediaDataInRealTime:"), true)
 	if !sck.MsgBoolWithArg(writer, sck.Sel("canAddInput:"), videoInput) {
 		sck.Send(videoInput, "release")
-		sck.Send(writer, "release")
+		r.cleanupUnlocked()
 		return nil, errors.New("winrec: cannot add video input to AVAssetWriter")
 	}
 	sck.Send(writer, "addInput:", videoInput)
+	r.videoInput = videoInput
 
-	var audioInput objc.ID
-	if useMic || useAppAudio {
-		audioSettings := sck.NSDict(
-			key("AVFormatIDKey"), sck.NSInt(formatAAC),
-			key("AVSampleRateKey"), sck.NSInt(48000),
-			key("AVNumberOfChannelsKey"), sck.NSInt(2),
-			key("AVEncoderBitRateKey"), sck.NSInt(128000),
-		)
-		audioInput = sck.Send(sck.Class("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
-			key("AVMediaTypeAudio"), audioSettings)
-		if audioInput != 0 {
-			sck.Send(audioInput, "retain")
-			sck.MsgSetBool(audioInput, sck.Sel("setExpectsMediaDataInRealTime:"), true)
-			if sck.MsgBoolWithArg(writer, sck.Sel("canAddInput:"), audioInput) {
-				sck.Send(writer, "addInput:", audioInput)
-			} else {
-				sck.Send(audioInput, "release")
-				audioInput = 0
-				useMic = false
-				useAppAudio = false
-			}
-		} else {
-			useMic = false
-			useAppAudio = false
+	if systemAudio {
+		if r.audioInput = newAudioInput(writer); r.audioInput == 0 {
+			// Nothing will read the stream's samples: stop capturing them.
+			r.audioStream.Close()
+			r.audioStream = nil
+			systemAudio = false
 		}
 	}
+	if microphone {
+		if r.micInput = newAudioInput(writer); r.micInput == 0 {
+			microphone = false
+		}
+	}
+	r.hasMicActive = microphone
 
 	if !sck.MsgBool(writer, sck.Sel("startWriting")) {
 		errMsg := sck.DescribeNSError(sck.Send(writer, "error"))
-		if audioInput != 0 {
-			sck.Send(audioInput, "release")
-		}
-		sck.Send(videoInput, "release")
-		sck.Send(writer, "release")
+		r.cleanupUnlocked()
+		_ = os.Remove(outPath)
 		return nil, fmt.Errorf("winrec: startWriting failed: %s", errMsg)
-	}
-
-	r := &Recorder{
-		outPath:      outPath,
-		startedAt:    time.Now(),
-		onStop:       opts.OnStop,
-		writer:       writer,
-		videoInput:   videoInput,
-		audioInput:   audioInput,
-		hasMicActive: useMic,
 	}
 
 	stream, err := sck.NewStream(filter, cfg, "HylaSCStreamOutput", "sh.hyla.winrec", r)
@@ -351,16 +349,12 @@ func start(opts Options) (*Recorder, error) {
 		_ = os.Remove(outPath)
 		return nil, fmt.Errorf("winrec: add screen output: %w", err)
 	}
-	if audioInput != 0 {
-		aType := int64(sck.OutputTypeAudio)
-		if useMic {
-			aType = sck.OutputTypeMicrophone
-		}
-		if err := stream.AddOutput(aType); err != nil {
-			// Audio output is optional: keep recording video alone.
-			sck.Send(audioInput, "release")
-			audioInput = 0
-			useMic, useAppAudio = false, false
+	if r.micInput != 0 {
+		if err := stream.AddOutput(sck.OutputTypeMicrophone); err != nil {
+			// The microphone is optional: keep recording without it.
+			sck.Send(r.micInput, "release")
+			r.micInput = 0
+			r.hasMicActive = false
 		}
 	}
 
@@ -374,13 +368,7 @@ func start(opts Options) (*Recorder, error) {
 	return r, nil
 }
 
-func findSCWindow(windowID uint32) (objc.ID, sck.CGRect, error) {
-	content, err := sck.FetchShareableContent(true, false, 10*time.Second)
-	if err != nil {
-		return 0, sck.CGRect{}, fmt.Errorf("winrec: %w", err)
-	}
-	defer sck.Send(content, "release")
-
+func findSCWindow(content objc.ID, windowID uint32) (objc.ID, sck.CGRect, error) {
 	windows := sck.Send(content, "windows")
 	count := sck.MsgUint(windows, sck.Sel("count"))
 	for i := range count {
@@ -436,15 +424,19 @@ func (r *Recorder) handleSample(sb uintptr, outputType int64) {
 		}
 
 	case sck.OutputTypeAudio, sck.OutputTypeMicrophone:
-		if r.audioInput == 0 || !r.sessionStarted {
+		input := r.audioInput
+		if outputType == sck.OutputTypeMicrophone {
+			input = r.micInput
+		}
+		if input == 0 || !r.sessionStarted {
 			return
 		}
 		pts := sck.SampleBufferGetPTS(sb)
 		if pts.Flags&sck.CMTimeValid == 0 || sck.CMTimeCompare(pts, r.firstPTS) < 0 {
 			return
 		}
-		if sck.MsgBool(r.audioInput, sck.Sel("isReadyForMoreMediaData")) {
-			_ = msgAppendSampleBuffer(r.audioInput, sck.Sel("appendSampleBuffer:"), sb)
+		if sck.MsgBool(input, sck.Sel("isReadyForMoreMediaData")) {
+			_ = msgAppendSampleBuffer(input, sck.Sel("appendSampleBuffer:"), sb)
 		}
 	}
 }
@@ -480,11 +472,16 @@ func (r *Recorder) stop() (string, error) {
 		r.mu.Lock()
 		r.stopping = true
 		stream := r.stream
+		audioStream := r.audioStream
 		r.stream = nil
+		r.audioStream = nil
 		r.mu.Unlock()
 
 		if stream != nil {
 			stream.Close()
+		}
+		if audioStream != nil {
+			audioStream.Close()
 		}
 
 		r.mu.Lock()
@@ -499,6 +496,9 @@ func (r *Recorder) stop() (string, error) {
 				}
 				if r.audioInput != 0 {
 					sck.Send(r.audioInput, "markAsFinished")
+				}
+				if r.micInput != 0 {
+					sck.Send(r.micInput, "markAsFinished")
 				}
 				doneCh := make(chan struct{})
 				finBlk := objc.NewBlock(func(_ objc.Block) {
@@ -546,7 +546,11 @@ func (r *Recorder) releaseObjCLocked() {
 		r.stream.Close()
 		r.stream = nil
 	}
-	for _, o := range []*objc.ID{&r.audioInput, &r.videoInput, &r.writer} {
+	if r.audioStream != nil {
+		r.audioStream.Close()
+		r.audioStream = nil
+	}
+	for _, o := range []*objc.ID{&r.audioInput, &r.micInput, &r.videoInput, &r.writer} {
 		if *o != 0 {
 			sck.Send(*o, "release")
 			*o = 0
@@ -557,3 +561,100 @@ func (r *Recorder) releaseObjCLocked() {
 func (r *Recorder) outputPath() string     { return r.outPath }
 func (r *Recorder) elapsed() time.Duration { return time.Since(r.startedAt) }
 func (r *Recorder) hasMic() bool           { return r.hasMicActive }
+
+// audioTrackPlan reports which audio tracks a recording writes. System audio
+// needs ScreenCaptureKit's capturesAudio (macOS 13). The microphone needs
+// macOS 15's captureMicrophone and the user's microphone permission; without
+// either, the recording keeps the system audio track alone.
+func audioTrackPlan(opts Options, micAvailable, micAuthorized bool) (systemAudio, microphone bool) {
+	return opts.WithAudio, opts.WithMic && micAvailable && micAuthorized
+}
+
+// systemAudioTarget drops the screen samples of the audio-only stream, which
+// exists for its audio, and forwards the rest to the recorder.
+type systemAudioTarget struct{ rec *Recorder }
+
+func (t systemAudioTarget) StreamSample(sb uintptr, outputType int64) {
+	if outputType == sck.OutputTypeAudio {
+		t.rec.handleSample(sb, outputType)
+	}
+}
+
+func (t systemAudioTarget) StreamStopped(nserr objc.ID) { t.rec.handleStreamStopped(nserr) }
+
+// newSystemAudioStream creates, but does not start, a stream that captures the
+// machine's audio. It runs through a display filter with a tiny video output,
+// because ScreenCaptureKit filters a window's audio by the window's own
+// application and drops audio other processes play, such as a web view's.
+func newSystemAudioStream(content objc.ID, rec *Recorder) (*sck.Stream, error) {
+	displays := sck.Send(content, "displays")
+	if sck.MsgUint(displays, sck.Sel("count")) == 0 {
+		return nil, errors.New("winrec: no display available for system audio")
+	}
+	display := sck.Send(displays, "objectAtIndex:", 0)
+	empty := sck.Send(sck.Class("NSArray"), "array")
+	filter := sck.Send(sck.Send(sck.Class("SCContentFilter"), "alloc"), "initWithDisplay:excludingWindows:", display, empty)
+	if filter == 0 {
+		return nil, errors.New("winrec: failed to create system audio SCContentFilter")
+	}
+	defer sck.Send(filter, "release")
+
+	cfg, err := sck.NewStreamConfiguration(systemAudioCaptureConfig())
+	if err != nil {
+		return nil, fmt.Errorf("winrec: %w", err)
+	}
+	defer sck.Send(cfg, "release")
+	if !sck.MsgResponds(cfg, sck.Sel("respondsToSelector:"), sck.Sel("setCapturesAudio:")) {
+		return nil, errors.New("winrec: system audio needs macOS 13 or later")
+	}
+	sck.MsgSetBool(cfg, sck.Sel("setCapturesAudio:"), true)
+	sck.MsgSetInt(cfg, sck.Sel("setSampleRate:"), 48000)
+	sck.MsgSetInt(cfg, sck.Sel("setChannelCount:"), 2)
+	sck.MsgSetBool(cfg, sck.Sel("setExcludesCurrentProcessAudio:"), false)
+
+	stream, err := sck.NewStream(filter, cfg, "HylaSCAudioStreamOutput", "sh.hyla.winrec.audio", systemAudioTarget{rec: rec})
+	if err != nil {
+		return nil, fmt.Errorf("winrec: %w", err)
+	}
+	// Every stream takes a screen output, which at this size and rate costs
+	// nothing; systemAudioTarget drops the frames it delivers.
+	if err := stream.AddOutput(sck.OutputTypeScreen); err != nil {
+		stream.Close()
+		return nil, fmt.Errorf("winrec: add audio stream output: %w", err)
+	}
+	if err := stream.AddOutput(sck.OutputTypeAudio); err != nil {
+		stream.Close()
+		return nil, fmt.Errorf("winrec: add audio output: %w", err)
+	}
+	return stream, nil
+}
+
+// systemAudioCaptureConfig keeps the video output of the audio-only stream as
+// small and as rare as ScreenCaptureKit allows, because only its audio is kept.
+func systemAudioCaptureConfig() sck.StreamConfig {
+	return sck.StreamConfig{Width: 2, Height: 2, FPS: 1, QueueDepth: 1}
+}
+
+// newAudioInput adds one AAC audio track to writer and returns it, or 0 when
+// the writer cannot take another one.
+func newAudioInput(writer objc.ID) objc.ID {
+	settings := sck.NSDict(
+		key("AVFormatIDKey"), sck.NSInt(formatAAC),
+		key("AVSampleRateKey"), sck.NSInt(48000),
+		key("AVNumberOfChannelsKey"), sck.NSInt(2),
+		key("AVEncoderBitRateKey"), sck.NSInt(128000),
+	)
+	input := sck.Send(sck.Class("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
+		key("AVMediaTypeAudio"), settings)
+	if input == 0 {
+		return 0
+	}
+	sck.Send(input, "retain")
+	sck.MsgSetBool(input, sck.Sel("setExpectsMediaDataInRealTime:"), true)
+	if !sck.MsgBoolWithArg(writer, sck.Sel("canAddInput:"), input) {
+		sck.Send(input, "release")
+		return 0
+	}
+	sck.Send(writer, "addInput:", input)
+	return input
+}

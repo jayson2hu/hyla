@@ -25,7 +25,9 @@ type Options struct {
 	FPS int
 	// WithMic enables microphone audio capture when supported and authorized.
 	WithMic bool
-	// WithAudio enables application audio capture when microphone capture is off.
+	// WithAudio records the machine's audio, everything the Mac plays, as its
+	// own track next to the window's video. It needs ScreenCaptureKit's audio
+	// capture (macOS 13) and the screen recording permission.
 	WithAudio bool
 	// ShowCursor includes the mouse cursor in captured frames.
 	ShowCursor bool

@@ -125,7 +125,7 @@ func TestWindowRecordActionHUDAndLifecycle(t *testing.T) {
 	if !a.WindowRecording() {
 		t.Fatal("expected WindowRecording() == true after Start Recording")
 	}
-	if !gotOpts.WithMic || !gotOpts.ShowCursor || gotOpts.FPS != 30 {
+	if !gotOpts.WithMic || !gotOpts.WithAudio || !gotOpts.ShowCursor || gotOpts.FPS != 30 {
 		t.Fatalf("unexpected winrec.Options: %+v", gotOpts)
 	}
 	if got := menus.Title(a, "window.record"); got != locales.ActionStopRecording() {

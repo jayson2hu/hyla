@@ -292,7 +292,8 @@ are `.hylapkg` files with a SHA-256 checksum. Install them with
   an S3 bucket or a GitHub repository. Hyla seals the snapshot with Argon2id
   and AES-256-GCM before it leaves the machine.
 - **Recording.** <kbd>⌘</kbd><kbd>⌥</kbd><kbd>R</kbd> records the window to
-  an MP4 file, web views included.
+  an MP4 file, web views included, with the sound the Mac plays and, when the
+  permission is granted, the microphone.
 - **Updates.** Ed25519-signed releases. Hyla checks for them, downloads them
   and installs them.
 

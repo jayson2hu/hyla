@@ -6,6 +6,7 @@ number; the notes of the upstream releases it includes follow its own.
 
 ## Unreleased
 
+- **A window recording keeps the machine's audio.** The MP4 gets the sound the Mac plays, web views and other apps included, as its first audio track, and the microphone, where macOS 15 and the user's permission allow it, as a second one. The screen recording permission the recording already asks for covers the system audio; a stream for it runs beside the window's own, so audio keeps being captured when a web view or another helper process plays it.
 - **The server build's downloads are smaller**: every `hyla-server` archive a release publishes is under 20 MB. A Linux or Windows build is packed with UPX, which restores the executable into memory as it starts, so what runs is its own code at its own speed; a macOS build is made smaller where it is built, with inlining off, since macOS kills a packed Mach-O. A `.tar.gz` archive is written with `gzip -9`, and making one needs `upx` on `PATH`.
 
 ## 3.54.0
