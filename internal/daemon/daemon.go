@@ -304,23 +304,7 @@ func Run(opts Options) error {
 	go d.saveLoop()
 	go d.tickLoop()
 	go d.git.loop()
-	uid := os.Getuid()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			// The socket is its user's: anyone else's process, as root's
-			// that can reach any file, is refused.
-			if p := peerUID(conn); p >= 0 && uid >= 0 && p != uid {
-				lg.Printf("refused a connection of uid %d", p)
-				conn.Close()
-				continue
-			}
-			go d.serve(conn, identity{peer: localPeer(conn), via: "unix"})
-		}
-	}()
+	go d.acceptSocket(ln)
 	<-d.quit
 	if d.plugins != nil {
 		d.plugins.ShutdownAll()
@@ -837,6 +821,40 @@ type identity struct {
 	via  string // "unix", "tailcat"
 	// client is what the client said it is, for a remote connection.
 	client string
+}
+
+// acceptSocket takes this machine's socket's connections, for as long
+// as it listens.
+func (d *Daemon) acceptSocket(ln net.Listener) {
+	uid := os.Getuid()
+	var wait time.Duration
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			// A connection the socket cannot take is a moment's — a
+			// queue with no room for the one that came, a wait
+			// interrupted. Ending the loop on one would leave a hylad
+			// that runs and answers none, which its clients see as
+			// i/o timeouts that never end, so it is logged and waited
+			// out, and only the socket closing ends it.
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			wait = min(max(2*wait, 5*time.Millisecond), time.Second)
+			d.log.Printf("accept: %v: trying again in %s", err, wait)
+			time.Sleep(wait)
+			continue
+		}
+		wait = 0
+		// The socket is its user's: anyone else's process, as root's
+		// that can reach any file, is refused.
+		if p := peerUID(conn); p >= 0 && uid >= 0 && p != uid {
+			d.log.Printf("refused a connection of uid %d", p)
+			conn.Close()
+			continue
+		}
+		go d.serve(conn, identity{peer: localPeer(conn), via: "unix"})
+	}
 }
 
 // serve serves a connection of the socket.
